@@ -82,7 +82,7 @@ export class SubscriptionStore {
 
   constructor(dbFilePath?: string) {
     const resolvedPath =
-      dbFilePath || path.resolve(process.cwd(), '.data', 'krishi_subscriptions.sqlite');
+      dbFilePath || path.resolve(process.env.VERCEL ? '/tmp' : process.cwd(), '.data', 'krishi_subscriptions.sqlite');
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
     this.db = new DatabaseSync(resolvedPath);
     this.initSchema();

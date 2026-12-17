@@ -459,7 +459,7 @@ export class SmsSchedulerStore {
   private timer: NodeJS.Timeout | null = null;
 
   constructor(dbFilePath?: string) {
-    const targetPath = dbFilePath ?? path.join(process.cwd(), 'data', 'sms_scheduler.db');
+    const targetPath = dbFilePath ?? path.join(process.env.VERCEL ? '/tmp' : process.cwd(), 'data', 'sms_scheduler.db');
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     this.db = new DatabaseSync(targetPath);
     this.db.exec('PRAGMA journal_mode = WAL;');

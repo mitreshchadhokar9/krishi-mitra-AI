@@ -6,21 +6,21 @@ import { fileURLToPath } from 'url';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { GoogleGenAI } from '@google/genai';
-import firebaseConfig from './firebase-applet-config.json';
+import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   SmsSchedulerStore,
   getNowIstParts,
   getSmsGatewayStatus,
   istDateTimeToUtcMs,
   type SupportedLang,
-} from './smsScheduler';
+} from './smsScheduler.js';
 import {
   SubscriptionStore,
   getPaymentGatewayStatus,
   verifyRazorpaySignature,
   type BillingCycle,
   type PaidModuleId,
-} from './subscriptionStore';
+} from './subscriptionStore.js';
 
 const PRIMARY_ADMIN_EMAIL = 'mitreshchadhokar9@gmail.com';
 
@@ -1900,6 +1900,9 @@ async function startServer() {
     res.json({ ok: true, request: record });
   });
 
+  // On Vercel the CDN serves the frontend and api/index.ts calls this app.
+  if (process.env.VERCEL) return app;
+
   // Dev vs Production frontend serving
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -1921,6 +1924,7 @@ async function startServer() {
     console.log(`Krishi Mitra AI server listening on http://0.0.0.0:${port}`);
     smsScheduler.startScheduler(30000);
   });
+  return app;
 }
 
-startServer();
+export const appPromise = startServer();
