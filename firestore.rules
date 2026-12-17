@@ -1,0 +1,1437 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mitreshchadhokar9@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isOwnerUid(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+    function ownsFarm(farmId) {
+      return isValidId(farmId)
+        && exists(/databases/$(database)/documents/farms/$(farmId))
+        && get(/databases/$(database)/documents/farms/$(farmId)).data.farmerId == request.auth.uid;
+    }
+    function isRegisteredStudent() {
+      return isVerified()
+        && exists(/databases/$(database)/documents/student_profiles/$(request.auth.uid));
+    }
+    function validLabOwner(labId, labOwnerId) {
+      return isValidId(labId)
+        && isValidId(labOwnerId)
+        && exists(/databases/$(database)/documents/lab_profiles/$(labId))
+        && get(/databases/$(database)/documents/lab_profiles/$(labId)).data.ownerId == labOwnerId;
+    }
+    function isVerifiedLab(labId) {
+      return isValidId(labId)
+        && exists(/databases/$(database)/documents/lab_profiles/$(labId))
+        && get(/databases/$(database)/documents/lab_profiles/$(labId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/lab_profiles/$(labId)).data.verificationStatus == 'Verified';
+    }
+    function fulfillsFarmerSoilRequest(requestId, farmerId, farmId, labId, labOwnerId) {
+      return isValidId(requestId)
+        && exists(/databases/$(database)/documents/soil_testing_requests/$(requestId))
+        && get(/databases/$(database)/documents/soil_testing_requests/$(requestId)).data.farmerId == farmerId
+        && get(/databases/$(database)/documents/soil_testing_requests/$(requestId)).data.farmId == farmId
+        && get(/databases/$(database)/documents/soil_testing_requests/$(requestId)).data.labId == labId
+        && get(/databases/$(database)/documents/soil_testing_requests/$(requestId)).data.labOwnerId == labOwnerId;
+    }
+
+    // --- Validation Blueprints (Existing) ---
+    function isValidFarmerProfile(data, farmerId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'mobileNumber', 'mobileVerified', 'smsConsent', 'smsConsentAt',
+          'state', 'district', 'village', 'preferredLanguage', 'gpsLat', 'gpsLng',
+          'profileImageUrl', 'kisanId', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == farmerId && data.uid == request.auth.uid
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.preferredLanguage in ['en', 'hi', 'mr']
+        && (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() <= 24))
+        && (!('mobileVerified' in data) || data.mobileVerified is bool)
+        && (!('smsConsent' in data) || data.smsConsent is bool)
+        && (!('smsConsentAt' in data) || (data.smsConsentAt is string && data.smsConsentAt.size() <= 40))
+        && (!('state' in data) || (data.state is string && data.state.size() <= 80))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 80))
+        && (!('village' in data) || (data.village is string && data.village.size() <= 100))
+        && (!('gpsLat' in data) || (data.gpsLat is number && data.gpsLat >= -90 && data.gpsLat <= 90))
+        && (!('gpsLng' in data) || (data.gpsLng is number && data.gpsLng >= -180 && data.gpsLng <= 180))
+        && (!('profileImageUrl' in data) || (data.profileImageUrl is string && data.profileImageUrl.size() <= 500))
+        && (!('kisanId' in data) || (data.kisanId is string && data.kisanId.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFarm(data) {
+      return data.keys().hasAll([
+          'farmerId', 'name', 'location', 'lat', 'lng', 'areaAcres',
+          'areaUnit', 'soilType', 'crop', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'name', 'location', 'lat', 'lng', 'areaAcres', 'areaUnit',
+          'soilType', 'crop', 'cropStage', 'sowingDate', 'irrigationMethod', 'crops',
+          'createdAt', 'updatedAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 160
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.areaAcres is number && data.areaAcres > 0 && data.areaAcres <= 50000
+        && data.areaUnit in ['Acres', 'Hectares']
+        && data.soilType is string && data.soilType.size() >= 1 && data.soilType.size() <= 80
+        && data.crop is string && data.crop.size() >= 1 && data.crop.size() <= 100
+        && (!('cropStage' in data) || (data.cropStage is string && data.cropStage.size() <= 100))
+        && (!('sowingDate' in data) || (data.sowingDate is string && data.sowingDate.size() <= 20))
+        && (!('irrigationMethod' in data) || (data.irrigationMethod is string && data.irrigationMethod.size() <= 80))
+        && (!('crops' in data) || (data.crops is list && data.crops.size() <= 10 && (data.crops.size() == 0 || data.crops[0] is string)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSoilReport(data) {
+      return data.keys().hasAll([
+          'farmerId', 'farmId', 'farmName', 'date', 'labName',
+          'healthScore', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'farmId', 'farmName', 'date', 'labName',
+          'ph', 'nitrogen', 'phosphorus', 'potassium', 'organicCarbon',
+          'electricalConductivity', 'sulphur', 'zinc', 'iron', 'copper', 'boron', 'manganese',
+          'cropName', 'soilType', 'stateName', 'districtName', 'season',
+          'dataSource', 'predictionSummary', 'testedParameterCount',
+          'micronutrients', 'verifiedByLab', 'labReportId',
+          'healthScore', 'status', 'reportFileUrl', 'reportFileName',
+          'recommendations', 'createdAt', 'updatedAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && isValidId(data.farmId)
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
+        && data.date is string && data.date.size() >= 4 && data.date.size() <= 20
+        && data.labName is string && data.labName.size() >= 1 && data.labName.size() <= 140
+        && (!('ph' in data) || (data.ph is number && data.ph >= 0 && data.ph <= 14))
+        && (!('nitrogen' in data) || (data.nitrogen is number && data.nitrogen >= 0 && data.nitrogen <= 5000))
+        && (!('phosphorus' in data) || (data.phosphorus is number && data.phosphorus >= 0 && data.phosphorus <= 5000))
+        && (!('potassium' in data) || (data.potassium is number && data.potassium >= 0 && data.potassium <= 5000))
+        && (!('organicCarbon' in data) || (data.organicCarbon is number && data.organicCarbon >= 0 && data.organicCarbon <= 20))
+        && (!('electricalConductivity' in data) || (data.electricalConductivity is number && data.electricalConductivity >= 0 && data.electricalConductivity <= 50))
+        && (!('sulphur' in data) || (data.sulphur is number && data.sulphur >= 0 && data.sulphur <= 1000))
+        && (!('zinc' in data) || (data.zinc is number && data.zinc >= 0 && data.zinc <= 500))
+        && (!('iron' in data) || (data.iron is number && data.iron >= 0 && data.iron <= 500))
+        && (!('copper' in data) || (data.copper is number && data.copper >= 0 && data.copper <= 500))
+        && (!('boron' in data) || (data.boron is number && data.boron >= 0 && data.boron <= 500))
+        && (!('manganese' in data) || (data.manganese is number && data.manganese >= 0 && data.manganese <= 500))
+        && (!('cropName' in data) || (data.cropName is string && data.cropName.size() <= 100))
+        && (!('soilType' in data) || (data.soilType is string && data.soilType.size() <= 80))
+        && (!('stateName' in data) || (data.stateName is string && data.stateName.size() <= 80))
+        && (!('districtName' in data) || (data.districtName is string && data.districtName.size() <= 80))
+        && (!('season' in data) || data.season in ['Kharif', 'Rabi', 'Zaid', 'Perennial'])
+        && (!('dataSource' in data) || data.dataSource in ['Lab Report', 'Manual Estimate'])
+        && (!('predictionSummary' in data) || (data.predictionSummary is string && data.predictionSummary.size() <= 600))
+        && (!('testedParameterCount' in data) || (data.testedParameterCount is number && data.testedParameterCount >= 0 && data.testedParameterCount <= 12))
+        && (!('micronutrients' in data) || (data.micronutrients is list && data.micronutrients.size() <= 15 && (data.micronutrients.size() == 0 || data.micronutrients[0] is string)))
+        && (!('verifiedByLab' in data) || data.verifiedByLab is bool)
+        && (!('labReportId' in data) || (data.labReportId is string && data.labReportId.size() <= 128))
+        && data.healthScore is number && data.healthScore >= 0 && data.healthScore <= 100
+        && data.status in ['Optimal', 'Moderate', 'Needs Attention']
+        && (!('reportFileUrl' in data) || (data.reportFileUrl is string && data.reportFileUrl.size() <= 500))
+        && (!('reportFileName' in data) || (data.reportFileName is string && data.reportFileName.size() <= 160))
+        && (!('recommendations' in data) || (data.recommendations is list && data.recommendations.size() <= 15 && (data.recommendations.size() == 0 || data.recommendations[0] is string)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeedInspection(data) {
+      return data.keys().hasAll([
+          'farmerId', 'crop', 'variety', 'companyName', 'batchNumber',
+          'inspectionDate', 'qualityStatus', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'crop', 'variety', 'companyName', 'batchNumber', 'qrData',
+          'germinationRate', 'moistureContent', 'expiryDate', 'inspectionDate',
+          'seedRateKgPerAcre', 'treatmentStatus', 'supplierName', 'storageNotes',
+          'resultsSummary', 'qualityStatus', 'imageUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && data.crop is string && data.crop.size() >= 1 && data.crop.size() <= 80
+        && data.variety is string && data.variety.size() >= 1 && data.variety.size() <= 120
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140
+        && data.batchNumber is string && data.batchNumber.size() >= 1 && data.batchNumber.size() <= 80
+        && (!('qrData' in data) || (data.qrData is string && data.qrData.size() <= 300))
+        && (!('germinationRate' in data) || (data.germinationRate is string && data.germinationRate.size() <= 20))
+        && (!('moistureContent' in data) || (data.moistureContent is string && data.moistureContent.size() <= 20))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
+        && data.inspectionDate is string && data.inspectionDate.size() >= 4 && data.inspectionDate.size() <= 40
+        && (!('seedRateKgPerAcre' in data) || (data.seedRateKgPerAcre is string && data.seedRateKgPerAcre.size() <= 30))
+        && (!('treatmentStatus' in data) || (data.treatmentStatus is string && data.treatmentStatus.size() <= 80))
+        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 140))
+        && (!('storageNotes' in data) || (data.storageNotes is string && data.storageNotes.size() <= 300))
+        && (!('resultsSummary' in data) || (data.resultsSummary is string && data.resultsSummary.size() <= 300))
+        && data.qualityStatus in ['Certified Authentic', 'Check Moisture', 'Flagged']
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidFarmTask(data) {
+      return data.keys().hasAll([
+          'farmerId', 'farmId', 'farmName', 'title', 'category',
+          'dueDate', 'reminderEnabled', 'completed', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'farmId', 'farmName', 'title', 'description', 'category',
+          'dueDate', 'dueTime', 'reminderEnabled', 'completed', 'createdAt', 'updatedAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && isValidId(data.farmId)
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.category in [
+          'Irrigation', 'Fertilizer', 'Pesticide', 'Sowing',
+          'Harvesting', 'Soil Testing', 'Crop Inspection', 'Other'
+        ]
+        && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20
+        && (!('dueTime' in data) || (data.dueTime is string && data.dueTime.size() <= 20))
+        && data.reminderEnabled is bool
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFarmReminder(data) {
+      return data.keys().hasAll([
+          'farmerId', 'farmId', 'farmName', 'taskTitle', 'category',
+          'reminderDate', 'reminderTime', 'smsEnabled', 'smsConsent',
+          'language', 'smsStatus', 'completed', 'cancelled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'farmId', 'farmName', 'cropName', 'taskTitle', 'description',
+          'category', 'reminderDate', 'reminderTime', 'scheduledAtIst', 'mobileNumber',
+          'smsEnabled', 'smsConsent', 'language', 'smsStatus', 'smsAttemptCount',
+          'smsLastError', 'smsProviderMessageId', 'smsSentAt', 'linkedTaskId',
+          'alarmEnabled', 'alarmMinutesBefore',
+          'completed', 'cancelled', 'createdAt', 'updatedAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && isValidId(data.farmId)
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
+        && (!('cropName' in data) || (data.cropName is string && data.cropName.size() <= 100))
+        && data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.category in [
+          'Irrigation', 'Fertilizer', 'Pesticide', 'Sowing',
+          'Harvesting', 'Soil Testing', 'Crop Inspection', 'Other'
+        ]
+        && data.reminderDate is string && data.reminderDate.size() >= 8 && data.reminderDate.size() <= 20
+        && data.reminderTime is string && data.reminderTime.size() >= 4 && data.reminderTime.size() <= 20
+        && (!('scheduledAtIst' in data) || (data.scheduledAtIst is string && data.scheduledAtIst.size() <= 40))
+        && (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() <= 24))
+        && data.smsEnabled is bool
+        && data.smsConsent is bool
+        && data.language in ['en', 'hi', 'mr']
+        && data.smsStatus in ['disabled', 'scheduled', 'sending', 'retrying', 'sent', 'failed', 'expired', 'cancelled']
+        && (!('smsAttemptCount' in data) || (data.smsAttemptCount is number && data.smsAttemptCount >= 0 && data.smsAttemptCount <= 20))
+        && (!('smsLastError' in data) || (data.smsLastError is string && data.smsLastError.size() <= 400))
+        && (!('smsProviderMessageId' in data) || (data.smsProviderMessageId is string && data.smsProviderMessageId.size() <= 160))
+        && (!('smsSentAt' in data) || (data.smsSentAt is string && data.smsSentAt.size() <= 40))
+        && (!('linkedTaskId' in data) || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128))
+        && (!('alarmEnabled' in data) || data.alarmEnabled is bool)
+        && (!('alarmMinutesBefore' in data) || (data.alarmMinutesBefore is number && data.alarmMinutesBefore >= 0 && data.alarmMinutesBefore <= 180))
+        && data.completed is bool
+        && data.cancelled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSmsDeliveryLog(data) {
+      return data.keys().hasAll([
+          'reminderId', 'farmerId', 'mobileNumber', 'language', 'provider',
+          'messageText', 'status', 'httpStatus', 'attemptNumber', 'attemptedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'reminderId', 'farmerId', 'mobileNumber', 'language', 'provider',
+          'messageText', 'status', 'httpStatus', 'providerResponse',
+          'providerMessageId', 'attemptNumber', 'errorMessage', 'attemptedAt', 'createdAt'
+        ])
+        && isValidId(data.reminderId)
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && data.mobileNumber is string && data.mobileNumber.size() >= 1 && data.mobileNumber.size() <= 24
+        && data.language in ['en', 'hi', 'mr']
+        && data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 40
+        && data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 1000
+        && data.status in ['sent', 'failed', 'retrying', 'expired']
+        && data.httpStatus is number && data.httpStatus >= 0 && data.httpStatus <= 999
+        && (!('providerResponse' in data) || (data.providerResponse is string && data.providerResponse.size() <= 1000))
+        && (!('providerMessageId' in data) || (data.providerMessageId is string && data.providerMessageId.size() <= 160))
+        && data.attemptNumber is number && data.attemptNumber >= 1 && data.attemptNumber <= 20
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 400))
+        && data.attemptedAt is string && data.attemptedAt.size() >= 1 && data.attemptedAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAiAdvisory(data) {
+      return data.keys().hasAll(['farmerId', 'category', 'query', 'aiResponse', 'createdAt'])
+        && data.keys().hasOnly([
+          'farmerId', 'farmId', 'farmName', 'cropInfo', 'category', 'query', 'aiResponse', 'createdAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && (!('farmId' in data) || (data.farmId is string && data.farmId.size() <= 128))
+        && (!('farmName' in data) || (data.farmName is string && data.farmName.size() <= 120))
+        && (!('cropInfo' in data) || (data.cropInfo is string && data.cropInfo.size() <= 120))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 1000
+        && data.aiResponse is string && data.aiResponse.size() >= 1 && data.aiResponse.size() <= 4000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSavedScheme(data) {
+      return data.keys().hasAll(['farmerId', 'schemeId', 'schemeName', 'savedAt'])
+        && data.keys().hasOnly(['farmerId', 'schemeId', 'schemeName', 'notes', 'savedAt'])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && data.schemeId is string && data.schemeId.size() >= 1 && data.schemeId.size() <= 80
+        && data.schemeName is string && data.schemeName.size() >= 1 && data.schemeName.size() <= 160
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.savedAt is timestamp;
+    }
+
+    function isValidMarketPrice(data) {
+      return data.keys().hasAll([
+          'farmerId', 'state', 'district', 'market', 'commodity',
+          'minPrice', 'maxPrice', 'modalPrice', 'arrivalDate', 'source', 'lastUpdated', 'fetchedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'state', 'district', 'market', 'commodity', 'variety',
+          'minPrice', 'maxPrice', 'modalPrice', 'arrivalDate', 'source', 'lastUpdated', 'fetchedAt'
+        ])
+        && data.farmerId is string && data.farmerId == request.auth.uid
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 100
+        && data.market is string && data.market.size() >= 1 && data.market.size() <= 140
+        && data.commodity is string && data.commodity.size() >= 1 && data.commodity.size() <= 120
+        && (!('variety' in data) || (data.variety is string && data.variety.size() <= 120))
+        && data.minPrice is number && data.minPrice >= 0
+        && data.maxPrice is number && data.maxPrice >= 0
+        && data.modalPrice is number && data.modalPrice >= 0
+        && data.arrivalDate is string && data.arrivalDate.size() >= 1 && data.arrivalDate.size() <= 40
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 200
+        && data.lastUpdated is string && data.lastUpdated.size() >= 1 && data.lastUpdated.size() <= 80
+        && data.fetchedAt is timestamp;
+    }
+
+    // --- Validation Blueprints (Agriculture Students & Lab Experts Modules) ---
+
+    function isValidStudentProfile(data, studentId) {
+      return data.keys().hasAll([
+          'userId', 'fullName', 'collegeName', 'universityName', 'course',
+          'yearOfStudy', 'state', 'district', 'shareContactConsent',
+          'verificationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'fullName', 'collegeName', 'universityName', 'course',
+          'yearOfStudy', 'state', 'district', 'city', 'lat', 'lng',
+          'areasOfInterest', 'profilePhotoUrl', 'shareContactConsent',
+          'verificationStatus', 'verificationNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == studentId
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.collegeName is string && data.collegeName.size() >= 1 && data.collegeName.size() <= 160
+        && data.universityName is string && data.universityName.size() >= 1 && data.universityName.size() <= 160
+        && data.course in ['BSc Agriculture', 'MSc Agriculture', 'PhD', 'Diploma']
+        && data.yearOfStudy is string && data.yearOfStudy.size() >= 1 && data.yearOfStudy.size() <= 40
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && (!('city' in data) || (data.city is string && data.city.size() <= 100))
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && (!('areasOfInterest' in data) || (data.areasOfInterest is list && data.areasOfInterest.size() <= 10 && (data.areasOfInterest.size() == 0 || data.areasOfInterest[0] is string)))
+        && (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() <= 500))
+        && data.shareContactConsent is bool
+        && data.verificationStatus in ['Pending', 'Under Review', 'Verified', 'Rejected']
+        && (!('verificationNotes' in data) || (data.verificationNotes is string && data.verificationNotes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVerificationSubmission(data) {
+      return data.keys().hasAll([
+          'userId', 'targetType', 'targetId', 'applicantName', 'email',
+          'mobileNumber', 'shareContactConsent', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'targetType', 'targetId', 'applicantName', 'email',
+          'mobileNumber', 'shareContactConsent', 'documentUrl', 'documentName',
+          'accreditationNote', 'status', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.targetType in ['student', 'lab', 'expert']
+        && isValidId(data.targetId)
+        && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 140
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.mobileNumber is string && data.mobileNumber.size() >= 5 && data.mobileNumber.size() <= 24
+        && data.shareContactConsent is bool
+        && (!('documentUrl' in data) || (data.documentUrl is string && data.documentUrl.size() <= 500))
+        && (!('documentName' in data) || (data.documentName is string && data.documentName.size() <= 160))
+        && (!('accreditationNote' in data) || (data.accreditationNote is string && data.accreditationNote.size() <= 400))
+        && data.status in ['Pending', 'Under Review', 'Verified', 'Rejected']
+        && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentConnection(data) {
+      return data.keys().hasAll([
+          'requesterId', 'requesterName', 'requesterRole', 'recipientId',
+          'recipientName', 'recipientRole', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requesterId', 'requesterName', 'requesterRole', 'recipientId',
+          'recipientName', 'recipientRole', 'locationLabel', 'message',
+          'requesterContact', 'recipientContact', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.requesterId)
+        && isValidId(data.recipientId)
+        && data.requesterId != data.recipientId
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+        && data.requesterRole in ['farmer', 'student', 'expert']
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120
+        && data.recipientRole in ['farmer', 'student', 'expert']
+        && (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 160))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('requesterContact' in data) || (data.requesterContact is string && data.requesterContact.size() <= 160))
+        && (!('recipientContact' in data) || (data.recipientContact is string && data.recipientContact.size() <= 160))
+        && data.status in ['Pending', 'Accepted', 'Rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFarmerStudentRequest(data) {
+      return data.keys().hasAll([
+          'farmerId', 'farmerName', 'farmId', 'farmName', 'cropName',
+          'title', 'description', 'category', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'farmerName', 'farmId', 'farmName', 'cropName',
+          'studentId', 'studentName', 'title', 'description', 'category',
+          'locationLabel', 'photoUrl', 'status', 'studentObservation',
+          'studentRecommendation', 'respondedByUid', 'respondedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.farmerId)
+        && data.farmerName is string && data.farmerName.size() >= 1 && data.farmerName.size() <= 120
+        && isValidId(data.farmId)
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
+        && data.cropName is string && data.cropName.size() >= 1 && data.cropName.size() <= 100
+        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 128))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 1000
+        && data.category in [
+          'Crop Identification', 'Disease & Pest', 'Nutrient Deficiency',
+          'Field Observation', 'Irrigation', 'Soil & Crop Advice', 'Other'
+        ]
+        && (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 160))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.status in ['Open', 'In Progress', 'Answered', 'Closed']
+        && (!('studentObservation' in data) || (data.studentObservation is string && data.studentObservation.size() <= 1000))
+        && (!('studentRecommendation' in data) || (data.studentRecommendation is string && data.studentRecommendation.size() <= 1000))
+        && (!('respondedByUid' in data) || (data.respondedByUid is string && data.respondedByUid.size() <= 128))
+        && (!('respondedByName' in data) || (data.respondedByName is string && data.respondedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResearchProject(data) {
+      return data.keys().hasAll([
+          'creatorId', 'creatorName', 'institution', 'title',
+          'cropFocus', 'state', 'description', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'creatorId', 'creatorName', 'institution', 'title',
+          'cropFocus', 'state', 'district', 'description', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.creatorId)
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120
+        && data.institution is string && data.institution.size() >= 1 && data.institution.size() <= 160
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.cropFocus is string && data.cropFocus.size() >= 1 && data.cropFocus.size() <= 100
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && (!('district' in data) || (data.district is string && data.district.size() <= 80))
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 1000
+        && data.status in ['Open', 'Active', 'Completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResearchParticipant(data) {
+      return data.keys().hasAll(['projectId', 'userId', 'userName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['projectId', 'userId', 'userName', 'role', 'institution', 'joinedAt'])
+        && isValidId(data.projectId)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.role in ['farmer', 'student', 'expert']
+        && (!('institution' in data) || (data.institution is string && data.institution.size() <= 160))
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidKnowledgePost(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'authorRole', 'title', 'category', 'content', 'createdAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'authorRole', 'title', 'category', 'content', 'cropTag', 'state', 'createdAt'])
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.authorRole in ['student', 'expert', 'farmer']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && (!('cropTag' in data) || (data.cropTag is string && data.cropTag.size() <= 80))
+        && (!('state' in data) || (data.state is string && data.state.size() <= 80))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLabProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'labName', 'authorizedContact', 'state', 'district', 'city',
+          'address', 'lat', 'lng', 'services', 'accreditation', 'operatingHours',
+          'shareContactConsent', 'verificationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'labName', 'authorizedContact', 'state', 'district', 'city',
+          'address', 'lat', 'lng', 'services', 'accreditation', 'operatingHours',
+          'shareContactConsent', 'verificationStatus', 'verificationNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.labName is string && data.labName.size() >= 1 && data.labName.size() <= 160
+        && data.authorizedContact is string && data.authorizedContact.size() >= 1 && data.authorizedContact.size() <= 120
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 100
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 240
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.services is list && data.services.size() <= 10 && (data.services.size() == 0 || data.services[0] is string)
+        && data.accreditation is string && data.accreditation.size() >= 1 && data.accreditation.size() <= 160
+        && data.operatingHours is string && data.operatingHours.size() >= 1 && data.operatingHours.size() <= 120
+        && data.shareContactConsent is bool
+        && data.verificationStatus in ['Pending', 'Under Review', 'Verified', 'Rejected']
+        && (!('verificationNotes' in data) || (data.verificationNotes is string && data.verificationNotes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpertProfile(data, expertId) {
+      return data.keys().hasAll([
+          'userId', 'fullName', 'qualification', 'specialization', 'experienceYears',
+          'organizationName', 'state', 'district', 'shareContactConsent',
+          'verificationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'fullName', 'qualification', 'specialization', 'experienceYears',
+          'organizationName', 'labId', 'state', 'district', 'city', 'lat', 'lng',
+          'shareContactConsent', 'verificationStatus', 'verificationNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == expertId
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.qualification is string && data.qualification.size() >= 1 && data.qualification.size() <= 140
+        && data.specialization is string && data.specialization.size() >= 1 && data.specialization.size() <= 140
+        && data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 80
+        && data.organizationName is string && data.organizationName.size() >= 1 && data.organizationName.size() <= 160
+        && (!('labId' in data) || (data.labId is string && data.labId.size() <= 128))
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && (!('city' in data) || (data.city is string && data.city.size() <= 100))
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && data.shareContactConsent is bool
+        && data.verificationStatus in ['Pending', 'Under Review', 'Verified', 'Rejected']
+        && (!('verificationNotes' in data) || (data.verificationNotes is string && data.verificationNotes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSoilTestingRequest(data) {
+      return data.keys().hasAll([
+          'farmerId', 'farmerName', 'farmId', 'farmName', 'cropName',
+          'labId', 'labName', 'labOwnerId', 'sampleDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerId', 'farmerName', 'farmId', 'farmName', 'farmLocation',
+          'cropName', 'labId', 'labName', 'labOwnerId', 'sampleDate',
+          'notes', 'farmerContact', 'status', 'rejectionReason', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.farmerId)
+        && data.farmerName is string && data.farmerName.size() >= 1 && data.farmerName.size() <= 120
+        && isValidId(data.farmId)
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
+        && (!('farmLocation' in data) || (data.farmLocation is string && data.farmLocation.size() <= 160))
+        && data.cropName is string && data.cropName.size() >= 1 && data.cropName.size() <= 100
+        && isValidId(data.labId)
+        && data.labName is string && data.labName.size() >= 1 && data.labName.size() <= 160
+        && isValidId(data.labOwnerId)
+        && data.sampleDate is string && data.sampleDate.size() >= 8 && data.sampleDate.size() <= 20
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('farmerContact' in data) || (data.farmerContact is string && data.farmerContact.size() <= 160))
+        && data.status in ['Requested', 'Accepted', 'Rejected', 'Testing', 'Completed']
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLabReport(data) {
+      return data.keys().hasAll([
+          'requestId', 'farmerId', 'farmerName', 'farmId', 'farmName',
+          'labId', 'labName', 'labOwnerId', 'testDate', 'ph', 'nitrogen',
+          'phosphorus', 'potassium', 'organicCarbon', 'electricalConductivity',
+          'healthScore', 'status', 'verifiedByLab', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'farmerId', 'farmerName', 'farmId', 'farmName',
+          'labId', 'labName', 'labOwnerId', 'testDate', 'ph', 'nitrogen',
+          'phosphorus', 'potassium', 'organicCarbon', 'electricalConductivity',
+          'micronutrients', 'healthScore', 'status', 'recommendations',
+          'reportFileUrl', 'reportFileName', 'verifiedByLab', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.requestId)
+        && isValidId(data.farmerId)
+        && data.farmerName is string && data.farmerName.size() >= 1 && data.farmerName.size() <= 120
+        && isValidId(data.farmId)
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
+        && isValidId(data.labId)
+        && data.labName is string && data.labName.size() >= 1 && data.labName.size() <= 160
+        && isValidId(data.labOwnerId)
+        && data.testDate is string && data.testDate.size() >= 4 && data.testDate.size() <= 20
+        && data.ph is number && data.ph >= 0 && data.ph <= 14
+        && data.nitrogen is number && data.nitrogen >= 0 && data.nitrogen <= 5000
+        && data.phosphorus is number && data.phosphorus >= 0 && data.phosphorus <= 5000
+        && data.potassium is number && data.potassium >= 0 && data.potassium <= 5000
+        && data.organicCarbon is number && data.organicCarbon >= 0 && data.organicCarbon <= 20
+        && data.electricalConductivity is number && data.electricalConductivity >= 0 && data.electricalConductivity <= 50
+        && (!('micronutrients' in data) || (data.micronutrients is list && data.micronutrients.size() <= 10 && (data.micronutrients.size() == 0 || data.micronutrients[0] is string)))
+        && data.healthScore is number && data.healthScore >= 0 && data.healthScore <= 100
+        && data.status in ['Optimal', 'Moderate', 'Needs Attention']
+        && (!('recommendations' in data) || (data.recommendations is list && data.recommendations.size() <= 10 && (data.recommendations.size() == 0 || data.recommendations[0] is string)))
+        && (!('reportFileUrl' in data) || (data.reportFileUrl is string && data.reportFileUrl.size() <= 500))
+        && (!('reportFileName' in data) || (data.reportFileName is string && data.reportFileName.size() <= 160))
+        && data.verifiedByLab is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserNotification(data) {
+      return data.keys().hasAll([
+          'recipientId', 'senderId', 'senderName', 'type', 'title',
+          'body', 'moduleTarget', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientId', 'senderId', 'senderName', 'type', 'title',
+          'body', 'moduleTarget', 'read', 'important', 'relatedRecordId',
+          'dedupeKey', 'createdAt'
+        ])
+        && isValidId(data.recipientId)
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.type in [
+          'connection_request', 'connection_update', 'student_request',
+          'lab_request', 'lab_report_ready', 'verification_update', 'message',
+          'farm_update', 'advisory_update', 'weather_alert', 'soil_update',
+          'seed_update', 'schedule_reminder', 'market_alert', 'scheme_alert',
+          'subscription_update', 'system'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 400
+        && data.moduleTarget in [
+          'overview', 'farms', 'advice', 'weather', 'soil', 'seed',
+          'schedule', 'market', 'schemes', 'students', 'labs', 'assistant', 'profile', 'about'
+        ]
+        && data.read is bool
+        && (!('important' in data) || data.important is bool)
+        && (!('relatedRecordId' in data) || (data.relatedRecordId is string && data.relatedRecordId.size() <= 128))
+        && (!('dedupeKey' in data) || (data.dedupeKey is string && data.dedupeKey.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotificationPreferences(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'importantAlerts', 'regularUpdates', 'pushEnabled', 'services', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'importantAlerts', 'regularUpdates', 'pushEnabled',
+          'services', 'mandiThresholds', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == uid && data.userId == request.auth.uid
+        && data.importantAlerts is bool
+        && data.regularUpdates is bool
+        && data.pushEnabled is bool
+        && data.services is map
+        && data.services.keys().hasAll([
+          'farms', 'advice', 'weather', 'soil', 'seed', 'schedule',
+          'market', 'schemes', 'students', 'labs', 'assistant'
+        ])
+        && data.services.keys().hasOnly([
+          'farms', 'advice', 'weather', 'soil', 'seed', 'schedule',
+          'market', 'schemes', 'students', 'labs', 'assistant'
+        ])
+        && data.services.farms is bool
+        && data.services.advice is bool
+        && data.services.weather is bool
+        && data.services.soil is bool
+        && data.services.seed is bool
+        && data.services.schedule is bool
+        && data.services.market is bool
+        && data.services.schemes is bool
+        && data.services.students is bool
+        && data.services.labs is bool
+        && data.services.assistant is bool
+        && (!('mandiThresholds' in data) || (data.mandiThresholds is list && data.mandiThresholds.size() <= 10))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalConsent(data) {
+      return data.keys().hasAll([
+          'userId', 'moduleId', 'age18Confirmed', 'termsAccepted',
+          'privacyAccepted', 'termsVersion', 'privacyVersion', 'consentedAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'moduleId', 'age18Confirmed', 'termsAccepted',
+          'privacyAccepted', 'termsVersion', 'privacyVersion', 'consentedAtIso', 'createdAt'
+        ])
+        && isValidId(data.userId)
+        && data.moduleId in ['students', 'labs']
+        && data.age18Confirmed == true
+        && data.termsAccepted == true
+        && data.privacyAccepted == true
+        && data.termsVersion is string && data.termsVersion.size() >= 1 && data.termsVersion.size() <= 40
+        && data.privacyVersion is string && data.privacyVersion.size() >= 1 && data.privacyVersion.size() <= 40
+        && data.consentedAtIso is string && data.consentedAtIso.size() >= 1 && data.consentedAtIso.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPrivacyRequest(data) {
+      return data.keys().hasAll(['userId', 'email', 'requestType', 'status', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'email', 'requestType', 'reason', 'status', 'createdAt'])
+        && isValidId(data.userId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.requestType in ['data_export', 'account_deletion']
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 400))
+        && data.status in ['Submitted', 'Completed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDirectMessage(data) {
+      return data.keys().hasAll([
+          'threadId', 'senderId', 'senderName', 'recipientId',
+          'recipientName', 'body', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'threadId', 'senderId', 'senderName', 'recipientId',
+          'recipientName', 'body', 'createdAt'
+        ])
+        && data.threadId is string && data.threadId.size() >= 1 && data.threadId.size() <= 160
+        && isValidId(data.senderId)
+        && isValidId(data.recipientId)
+        && data.senderId != data.recipientId
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSchemeProfile(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'state', 'farmerCategory', 'ownershipType',
+          'totalLandArea', 'landUnit', 'hasIrrigation', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'state', 'district', 'village', 'farmerCategory', 'ownershipType',
+          'totalLandArea', 'landUnit', 'hasIrrigation', 'irrigationMethod', 'mainCrops',
+          'annualIncomeBand', 'socialCategory', 'pmKisanRegistered', 'farmerRegistryId',
+          'kccHolder', 'bankDbtLinked', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == uid && data.userId == request.auth.uid
+        && data.state is string && data.state.size() <= 80
+        && (!('district' in data) || (data.district is string && data.district.size() <= 80))
+        && (!('village' in data) || (data.village is string && data.village.size() <= 100))
+        && data.farmerCategory in ['marginal', 'small', 'semi_medium', 'medium', 'large', 'landless']
+        && data.ownershipType in ['owner', 'tenant', 'sharecropper', 'lessee']
+        && data.totalLandArea is number && data.totalLandArea >= 0 && data.totalLandArea <= 50000
+        && data.landUnit in ['Acres', 'Hectares']
+        && data.hasIrrigation is bool
+        && (!('irrigationMethod' in data) || (data.irrigationMethod is string && data.irrigationMethod.size() <= 80))
+        && (!('mainCrops' in data) || (data.mainCrops is list && data.mainCrops.size() <= 15 && (data.mainCrops.size() == 0 || data.mainCrops[0] is string)))
+        && (!('annualIncomeBand' in data) || data.annualIncomeBand in ['below_1l', '1l_to_2_5l', '2_5l_to_5l', 'above_5l', 'prefer_not'])
+        && (!('socialCategory' in data) || data.socialCategory in ['General', 'OBC', 'SC', 'ST', 'prefer_not'])
+        && (!('pmKisanRegistered' in data) || data.pmKisanRegistered in ['yes', 'no', 'unsure'])
+        && (!('farmerRegistryId' in data) || data.farmerRegistryId in ['yes', 'no', 'unsure'])
+        && (!('kccHolder' in data) || data.kccHolder in ['yes', 'no', 'unsure'])
+        && (!('bankDbtLinked' in data) || data.bankDbtLinked in ['yes', 'no', 'unsure'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules (Existing) ---
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    match /farmers/{farmerId} {
+      allow get: if isValidId(farmerId) && isSignedIn() && request.auth.uid == farmerId;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(farmerId)
+        && isOwnerUid(farmerId)
+        && isValidFarmerProfile(incoming(), farmerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(farmerId)
+        && isOwnerUid(farmerId)
+        && isValidFarmerProfile(incoming(), farmerId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'mobileNumber', 'mobileVerified', 'smsConsent', 'smsConsentAt',
+          'state', 'district', 'village', 'preferredLanguage', 'gpsLat', 'gpsLng',
+          'profileImageUrl', 'kisanId', 'updatedAt'
+        ]);
+      allow delete: if isValidId(farmerId) && isOwnerUid(farmerId);
+    }
+
+    match /farms/{farmId} {
+      allow get: if isValidId(farmId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(farmId)
+        && isVerified()
+        && isValidFarm(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(farmId)
+        && isVerified()
+        && existing().farmerId == request.auth.uid
+        && isValidFarm(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'location', 'lat', 'lng', 'areaAcres', 'areaUnit',
+          'soilType', 'crop', 'cropStage', 'sowingDate', 'irrigationMethod', 'crops', 'updatedAt'
+        ]);
+      allow delete: if isValidId(farmId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /soil_reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(reportId)
+        && isVerified()
+        && isValidSoilReport(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFarm(incoming().farmId);
+      allow update: if isValidId(reportId)
+        && isVerified()
+        && existing().farmerId == request.auth.uid
+        && isValidSoilReport(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().farmId == existing().farmId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'farmName', 'date', 'labName', 'ph', 'nitrogen', 'phosphorus', 'potassium',
+          'organicCarbon', 'electricalConductivity', 'sulphur', 'zinc', 'iron',
+          'copper', 'boron', 'manganese', 'cropName', 'soilType', 'stateName',
+          'districtName', 'season', 'dataSource', 'predictionSummary', 'testedParameterCount',
+          'micronutrients', 'verifiedByLab', 'labReportId',
+          'healthScore', 'status', 'reportFileUrl', 'reportFileName',
+          'recommendations', 'updatedAt'
+        ]);
+      allow delete: if isValidId(reportId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /seed_inspections/{inspectionId} {
+      allow get: if isValidId(inspectionId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(inspectionId)
+        && isVerified()
+        && isValidSeedInspection(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(inspectionId)
+        && isVerified()
+        && existing().farmerId == request.auth.uid
+        && isValidSeedInspection(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'crop', 'variety', 'companyName', 'batchNumber', 'qrData',
+          'germinationRate', 'moistureContent', 'expiryDate', 'inspectionDate',
+          'seedRateKgPerAcre', 'treatmentStatus', 'supplierName', 'storageNotes',
+          'resultsSummary', 'qualityStatus', 'imageUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(inspectionId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /farm_tasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(taskId)
+        && isVerified()
+        && isValidFarmTask(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFarm(incoming().farmId);
+      allow update: if isValidId(taskId)
+        && isVerified()
+        && existing().farmerId == request.auth.uid
+        && isValidFarmTask(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'farmId', 'farmName', 'title', 'description', 'category',
+            'dueDate', 'dueTime', 'reminderEnabled', 'completed', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(taskId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /farm_reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(reminderId)
+        && isVerified()
+        && isValidFarmReminder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFarm(incoming().farmId);
+      allow update: if isValidId(reminderId)
+        && isVerified()
+        && existing().farmerId == request.auth.uid
+        && isValidFarmReminder(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['cancelled', 'smsStatus', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'smsStatus', 'smsAttemptCount', 'smsLastError', 'smsProviderMessageId', 'smsSentAt', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'farmId', 'farmName', 'cropName', 'taskTitle', 'description', 'category',
+            'reminderDate', 'reminderTime', 'scheduledAtIst', 'mobileNumber',
+            'smsEnabled', 'smsConsent', 'language', 'smsStatus', 'smsAttemptCount',
+            'smsLastError', 'smsProviderMessageId', 'smsSentAt',
+            'alarmEnabled', 'alarmMinutesBefore',
+            'completed', 'cancelled', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(reminderId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /sms_delivery_logs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidSmsDeliveryLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /ai_advisories/{advisoryId} {
+      allow get: if isValidId(advisoryId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(advisoryId)
+        && isVerified()
+        && isValidAiAdvisory(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(advisoryId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /saved_schemes/{savedId} {
+      allow get: if isValidId(savedId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(savedId)
+        && isVerified()
+        && isValidSavedScheme(incoming())
+        && incoming().savedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(savedId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /government_schemes/{schemeId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /market_prices/{priceId} {
+      allow get: if isValidId(priceId) && isSignedIn() && existing().farmerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isValidId(priceId)
+        && isVerified()
+        && isValidMarketPrice(incoming())
+        && incoming().fetchedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(priceId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    // --- Collection Rules (Agriculture Students & Lab Experts Modules) ---
+
+    match /student_profiles/{studentId} {
+      allow get: if isValidId(studentId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(studentId)
+        && isOwnerUid(studentId)
+        && isValidStudentProfile(incoming(), studentId)
+        && incoming().verificationStatus == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId)
+        && isVerified()
+        && isValidStudentProfile(incoming(), studentId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationNotes', 'updatedAt'])
+          )
+          || (
+            request.auth.uid == studentId
+            && incoming().verificationStatus in ['Pending', existing().verificationStatus]
+            && incoming().verificationStatus != 'Verified'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'collegeName', 'universityName', 'course', 'yearOfStudy',
+              'state', 'district', 'city', 'lat', 'lng', 'areasOfInterest',
+              'profilePhotoUrl', 'shareContactConsent', 'verificationStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(studentId) && isOwnerUid(studentId);
+    }
+
+    match /verification_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn()
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(submissionId)
+        && isVerified()
+        && isValidVerificationSubmission(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(submissionId)
+        && isVerified()
+        && isValidVerificationSubmission(incoming())
+        && incoming().userId == existing().userId
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'updatedAt'])
+          )
+          || (
+            existing().userId == request.auth.uid
+            && incoming().status == 'Pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'applicantName', 'email', 'mobileNumber', 'shareContactConsent',
+              'documentUrl', 'documentName', 'accreditationNote', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(submissionId) && isVerified() && existing().userId == request.auth.uid;
+    }
+
+    match /student_connections/{connectionId} {
+      allow get: if isValidId(connectionId) && isSignedIn()
+        && (existing().requesterId == request.auth.uid || existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.requesterId == request.auth.uid || resource.data.recipientId == request.auth.uid || isAdmin());
+      allow create: if isValidId(connectionId)
+        && isVerified()
+        && isValidStudentConnection(incoming())
+        && incoming().requesterId == request.auth.uid
+        && incoming().status == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(connectionId)
+        && isVerified()
+        && isValidStudentConnection(incoming())
+        && incoming().requesterId == existing().requesterId
+        && incoming().recipientId == existing().recipientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().recipientId == request.auth.uid
+        && incoming().status in ['Accepted', 'Rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recipientContact', 'updatedAt']);
+      allow delete: if isValidId(connectionId) && isVerified()
+        && (existing().requesterId == request.auth.uid || existing().recipientId == request.auth.uid);
+    }
+
+    match /farmer_student_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn()
+        && (
+          existing().farmerId == request.auth.uid
+          || existing().studentId == request.auth.uid
+          || existing().studentId == ''
+          || isAdmin()
+        );
+      allow list: if isSignedIn()
+        && (
+          resource.data.farmerId == request.auth.uid
+          || resource.data.studentId == request.auth.uid
+          || resource.data.studentId == ''
+          || isAdmin()
+        );
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidFarmerStudentRequest(incoming())
+        && incoming().farmerId == request.auth.uid
+        && ownsFarm(incoming().farmId)
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isVerified()
+        && isValidFarmerStudentRequest(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().farmId == existing().farmId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().farmerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'updatedAt'])
+          )
+          || (
+            isRegisteredStudent()
+            && (existing().studentId == '' || existing().studentId == request.auth.uid)
+            && incoming().respondedByUid == request.auth.uid
+            && incoming().status in ['In Progress', 'Answered']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'studentId', 'studentName', 'studentObservation', 'studentRecommendation',
+              'respondedByUid', 'respondedByName', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(requestId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /research_projects/{projectId} {
+      allow get: if isValidId(projectId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(projectId)
+        && isVerified()
+        && isValidResearchProject(incoming())
+        && incoming().creatorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId)
+        && isVerified()
+        && existing().creatorId == request.auth.uid
+        && isValidResearchProject(incoming())
+        && incoming().creatorId == existing().creatorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'cropFocus', 'state', 'district', 'description', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(projectId) && isVerified() && (existing().creatorId == request.auth.uid || isAdmin());
+    }
+
+    match /research_participants/{participantId} {
+      allow get: if isValidId(participantId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(participantId)
+        && isVerified()
+        && isValidResearchParticipant(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().joinedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(participantId) && isVerified() && existing().userId == request.auth.uid;
+    }
+
+    match /knowledge_posts/{postId} {
+      allow get: if isValidId(postId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(postId)
+        && isVerified()
+        && isValidKnowledgePost(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(postId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
+    }
+
+    match /lab_profiles/{labId} {
+      allow get: if isValidId(labId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(labId)
+        && isVerified()
+        && isValidLabProfile(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().verificationStatus == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(labId)
+        && isVerified()
+        && isValidLabProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationNotes', 'updatedAt'])
+          )
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().verificationStatus in ['Pending', existing().verificationStatus]
+            && incoming().verificationStatus != 'Verified'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'labName', 'authorizedContact', 'state', 'district', 'city',
+              'address', 'lat', 'lng', 'services', 'accreditation', 'operatingHours',
+              'shareContactConsent', 'verificationStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(labId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /expert_profiles/{expertId} {
+      allow get: if isValidId(expertId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(expertId)
+        && isOwnerUid(expertId)
+        && isValidExpertProfile(incoming(), expertId)
+        && incoming().verificationStatus == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(expertId)
+        && isVerified()
+        && isValidExpertProfile(incoming(), expertId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationNotes', 'updatedAt'])
+          )
+          || (
+            request.auth.uid == expertId
+            && incoming().verificationStatus in ['Pending', existing().verificationStatus]
+            && incoming().verificationStatus != 'Verified'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'qualification', 'specialization', 'experienceYears',
+              'organizationName', 'labId', 'state', 'district', 'city', 'lat', 'lng',
+              'shareContactConsent', 'verificationStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(expertId) && isOwnerUid(expertId);
+    }
+
+    match /soil_testing_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn()
+        && (existing().farmerId == request.auth.uid || existing().labOwnerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.farmerId == request.auth.uid || resource.data.labOwnerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidSoilTestingRequest(incoming())
+        && incoming().farmerId == request.auth.uid
+        && ownsFarm(incoming().farmId)
+        && validLabOwner(incoming().labId, incoming().labOwnerId)
+        && incoming().status == 'Requested'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isVerified()
+        && isValidSoilTestingRequest(incoming())
+        && incoming().farmerId == existing().farmerId
+        && incoming().farmId == existing().farmId
+        && incoming().labId == existing().labId
+        && incoming().labOwnerId == existing().labOwnerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().farmerId == request.auth.uid
+            && existing().status == 'Requested'
+            && incoming().status == 'Requested'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sampleDate', 'notes', 'farmerContact', 'updatedAt'])
+          )
+          || (
+            existing().labOwnerId == request.auth.uid
+            && incoming().status in ['Accepted', 'Rejected', 'Testing', 'Completed']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(requestId) && isVerified() && existing().farmerId == request.auth.uid;
+    }
+
+    match /lab_reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn()
+        && (existing().farmerId == request.auth.uid || existing().labOwnerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.farmerId == request.auth.uid || resource.data.labOwnerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(reportId)
+        && isVerified()
+        && isValidLabReport(incoming())
+        && incoming().labOwnerId == request.auth.uid
+        && incoming().verifiedByLab == true
+        && isVerifiedLab(incoming().labId)
+        && fulfillsFarmerSoilRequest(
+          incoming().requestId,
+          incoming().farmerId,
+          incoming().farmId,
+          incoming().labId,
+          request.auth.uid
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isVerified() && existing().labOwnerId == request.auth.uid;
+    }
+
+    match /user_notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn()
+        && existing().recipientId == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.recipientId == request.auth.uid;
+      allow create: if isValidId(notificationId)
+        && isVerified()
+        && isValidUserNotification(incoming())
+        && incoming().senderId == request.auth.uid
+        && incoming().read == false
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId)
+        && isVerified()
+        && existing().recipientId == request.auth.uid
+        && incoming().recipientId == existing().recipientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().read is bool
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notificationId) && isVerified() && existing().recipientId == request.auth.uid;
+    }
+
+    match /direct_messages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn()
+        && (existing().senderId == request.auth.uid || existing().recipientId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid);
+      allow create: if isValidId(messageId)
+        && isVerified()
+        && isValidDirectMessage(incoming())
+        && incoming().senderId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isVerified() && existing().senderId == request.auth.uid;
+    }
+
+    match /notification_preferences/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidNotificationPreferences(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidNotificationPreferences(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && isOwnerUid(userId);
+    }
+
+    match /legal_consents/{consentId} {
+      allow get: if isValidId(consentId) && isSignedIn()
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(consentId)
+        && isVerified()
+        && incoming().userId == request.auth.uid
+        && isValidLegalConsent(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /privacy_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn()
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && incoming().userId == request.auth.uid
+        && isValidPrivacyRequest(incoming())
+        && incoming().status == 'Submitted'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidPrivacyRequest(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(requestId) && isVerified() && existing().userId == request.auth.uid;
+    }
+
+    match /scheme_profiles/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidSchemeProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidSchemeProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'state', 'district', 'village', 'farmerCategory', 'ownershipType',
+          'totalLandArea', 'landUnit', 'hasIrrigation', 'irrigationMethod', 'mainCrops',
+          'annualIncomeBand', 'socialCategory', 'pmKisanRegistered', 'farmerRegistryId',
+          'kccHolder', 'bankDbtLinked', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwnerUid(userId);
+    }
+  }
+}

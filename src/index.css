@@ -1,0 +1,172 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --km-bg: #FFFDF0;
+    --km-surface: #FFFFFF;
+    --km-header: #E7EDE0;
+    --km-primary: #19733D;
+    --km-text: #14291B;
+    --km-muted: #4A6151;
+    --km-border: #DDE3D5;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    background-color: #FFFDF0;
+    color: #14291B;
+    color-scheme: light;
+  }
+
+  html.dark {
+    --km-bg: #0E1712;
+    --km-surface: #16241B;
+    --km-header: #1C2E23;
+    --km-primary: #2FA862;
+    --km-text: #EDF5EE;
+    --km-muted: #A9C0AE;
+    --km-border: #2B4234;
+    background-color: #0E1712;
+    color: #EDF5EE;
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-serif-heading {
+    font-family: 'Lora', Georgia, serif;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Global Dark Mode surface & contrast adaptation preserving botanical cream/green structure */
+html.dark body {
+  background-color: #0E1712 !important;
+  color: #EDF5EE !important;
+}
+
+html.dark .bg-\[\#FFFDF0\] {
+  background-color: #0E1712 !important;
+}
+html.dark .bg-\[\#FFFDF0\]\/95,
+html.dark .bg-\[\#FFFDF0\]\/70 {
+  background-color: rgba(14, 23, 18, 0.94) !important;
+}
+html.dark .bg-white {
+  background-color: #16241B !important;
+}
+html.dark .bg-\[\#E7EDE0\],
+html.dark .bg-\[\#E7EDE0\]\/70,
+html.dark .bg-\[\#E7EDE0\]\/60 {
+  background-color: #1C2E23 !important;
+}
+html.dark .bg-\[\#F8FAF4\],
+html.dark .bg-\[\#F4F7EF\],
+html.dark .bg-\[\#E3F1E8\],
+html.dark .bg-\[\#E1F4EA\] {
+  background-color: #1D3326 !important;
+}
+html.dark .bg-\[\#FBF1DC\],
+html.dark .bg-\[\#FEF3C7\] {
+  background-color: #362C12 !important;
+}
+html.dark .bg-\[\#E4F0FA\] {
+  background-color: #162A3B !important;
+}
+html.dark .bg-\[\#ECE9FA\] {
+  background-color: #26213F !important;
+}
+html.dark .bg-\[\#FCECE3\] {
+  background-color: #38211A !important;
+}
+html.dark .bg-\[\#E2F3F1\] {
+  background-color: #14322E !important;
+}
+html.dark .bg-\[\#EEF1E1\] {
+  background-color: #232D1B !important;
+}
+html.dark .bg-\[\#FEF2F2\] {
+  background-color: #3B1818 !important;
+}
+html.dark .bg-\[\#EFF6FF\] {
+  background-color: #162840 !important;
+}
+
+/* Text colors in Dark Mode */
+html.dark .text-\[\#14291B\] {
+  color: #EDF5EE !important;
+}
+html.dark .text-\[\#2E4636\],
+html.dark .text-\[\#385040\] {
+  color: #CEE0D2 !important;
+}
+html.dark .text-\[\#43594A\],
+html.dark .text-\[\#4A6151\],
+html.dark .text-\[\#55695C\] {
+  color: #A6BFAE !important;
+}
+html.dark .text-\[\#19733D\] {
+  color: #5ED48D !important;
+}
+html.dark .text-\[\#92400E\],
+html.dark .text-\[\#9A6700\] {
+  color: #FCD34D !important;
+}
+html.dark .text-\[\#991B1B\],
+html.dark .text-\[\#DC2626\] {
+  color: #FCA5A5 !important;
+}
+html.dark .text-\[\#1D5E96\] {
+  color: #7CC4FA !important;
+}
+html.dark .text-\[\#1E40AF\] {
+  color: #93C5FD !important;
+}
+
+/* Borders & Dividers in Dark Mode */
+html.dark .border-\[\#DDE3D5\],
+html.dark .border-\[\#CFD9C4\],
+html.dark .border-\[\#EAEEE3\],
+html.dark .divide-\[\#EAEEE3\] > :not(:last-child) {
+  border-color: #2B4234 !important;
+}
+html.dark .border-\[\#FECACA\] {
+  border-color: #7F1D1D !important;
+}
+html.dark .border-\[\#FDE68A\] {
+  border-color: #78350F !important;
+}
+
+/* Inputs & Interactive Hovers in Dark Mode */
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color: #EDF5EE;
+}
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #829D8B;
+}
+html.dark .hover\:bg-\[\#D8E2CE\]:hover {
+  background-color: #263E30 !important;
+}
+html.dark .hover\:bg-\[\#E7EDE0\]:hover {
+  background-color: #23382B !important;
+}
+html.dark .hover\:bg-\[\#FFFDF0\]:hover {
+  background-color: #1A2B21 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

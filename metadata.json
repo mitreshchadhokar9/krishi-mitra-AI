@@ -1,0 +1,8 @@
+{
+  "name": "Krishi Mitra AI",
+  "description": "Smart Farming. Better Future. An AI-powered agriculture technology platform for crop recommendations, soil insights, weather updates, and market intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
